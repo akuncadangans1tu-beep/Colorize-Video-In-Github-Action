@@ -106,18 +106,23 @@ def main():
 
         small = cv2.resize(rgb, (224, 224), interpolation=cv2.INTER_AREA)
         l_small = cv2.cvtColor(small, cv2.COLOR_RGB2Lab)[:, :, 0]
-        l_ref = l_small.copy()
 
         net.setInput(cv2.dnn.blobFromImage(l_small - 50.0))
-        ab = net.forward()[0].transpose((1, 2, 0))  # 224x224x2
+        ab = net.forward()[0].transpose((1, 2, 0))   # (ah, aw, 2); input 224 -> 56x56
+        ah, aw = ab.shape[:2]
+        if n == 0:
+            log(f"Resolusi output model: {aw}x{ah} (2 kanal ab)")
+
+        # L referensi disamakan dengan resolusi ab, bukan dipaksa 224x224
+        l_ref = cv2.resize(L, (aw, ah), interpolation=cv2.INTER_AREA)
 
         # Anti-flicker: rata-ratakan ab antar frame, tapi jangan di area bergerak
-        if a.smooth > 0 and prev_ab is not None:
+        if a.smooth > 0 and prev_ab is not None and prev_ab.shape == ab.shape:
             d = np.abs(l_ref - prev_l)
             if float(d.mean()) > 25.0:      # scene cut -> reset
                 prev_ab = None
             else:
-                w = np.exp(-d / max(a.motion, 1e-3))[:, :, None] * a.smooth
+                w = (np.exp(-d / max(a.motion, 1e-3)) * a.smooth)[:, :, None]
                 ab = w * prev_ab + (1.0 - w) * ab
         prev_ab, prev_l = ab, l_ref
 
