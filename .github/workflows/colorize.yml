@@ -1,0 +1,123 @@
+name: Colorize Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "URL video ATAU path file di repo"
+        required: true
+        default: "https://example.com/bw.mp4"
+      width:
+        description: "Lebar output px (0 = asli)"
+        default: "640"
+      start:
+        description: "Mulai detik ke-"
+        default: "0"
+      duration:
+        description: "Durasi detik (0 = sampai habis)"
+        default: "30"
+      sat:
+        description: "Pengali saturasi"
+        default: "1.15"
+      smooth:
+        description: "Anti-flicker 0..0.9"
+        default: "0.7"
+      release:
+        description: "Upload hasil ke GitHub Release?"
+        type: boolean
+        default: false
+
+concurrency:
+  group: colorize-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  colorize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+          python -m pip install --upgrade pip
+          pip install numpy "opencv-python-headless==4.10.0.84"
+          ffmpeg -version | head -1
+
+      - name: Cache model
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: colorize-zhang-v1
+
+      - name: Download model
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        env:
+          MODEL_URL: ${{ vars.MODEL_URL }}
+        run: |
+          mkdir -p models
+          BASE=https://raw.githubusercontent.com/richzhang/colorization/caffe/colorization
+          curl -fL --retry 5 -o models/colorization_deploy_v2.prototxt \
+            "$BASE/models/colorization_deploy_v2.prototxt"
+          curl -fL --retry 5 -o models/pts_in_hull.npy \
+            "$BASE/resources/pts_in_hull.npy"
+          URL="${MODEL_URL:-https://eecs.berkeley.edu/~rich.zhang/projects/2016_colorization/files/demo_v2/colorization_release_v2.caffemodel}"
+          curl -fL --retry 5 -o models/colorization_release_v2.caffemodel "$URL"
+          ls -lh models
+
+      - name: Siapkan input
+        env:
+          SRC: ${{ inputs.source }}
+        run: |
+          mkdir -p work out
+          case "$SRC" in
+            http*) curl -fL --retry 5 -o work/input.mp4 "$SRC" ;;
+            *)     cp "$SRC" work/input.mp4 ;;
+          esac
+          ffprobe -v error -show_entries format=duration,size \
+            -show_entries stream=codec_type,width,height,r_frame_rate \
+            -of default=noprint_wrappers=1 work/input.mp4
+
+      - name: Colorize
+        env:
+          WIDTH: ${{ inputs.width }}
+          START: ${{ inputs.start }}
+          DURATION: ${{ inputs.duration }}
+          SAT: ${{ inputs.sat }}
+          SMOOTH: ${{ inputs.smooth }}
+        run: |
+          python colorize.py \
+            --input work/input.mp4 \
+            --output out/colorized.mp4 \
+            --prototxt models/colorization_deploy_v2.prototxt \
+            --model models/colorization_release_v2.caffemodel \
+            --pts models/pts_in_hull.npy \
+            --width "$WIDTH" --start "$START" --max-seconds "$DURATION" \
+            --sat "$SAT" --smooth "$SMOOTH"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: colorized-${{ github.run_number }}
+          path: out/colorized.mp4
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload ke Release (untuk file besar)
+        if: ${{ inputs.release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="colorized-${{ github.run_number }}"
+          gh release create "$TAG" out/colorized.mp4 \
+            --title "Colorized #$TAG" --notes "Output otomatis" \
+          || gh release upload "$TAG" out/colorized.mp4 --clobber
