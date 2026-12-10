@@ -57,21 +57,48 @@ jobs:
         uses: actions/cache@v4
         with:
           path: models
-          key: colorize-zhang-v1
+          key: colorize-zhang-v2
 
-      - name: Download model
+      - name: Download model (multi-mirror + checksum)
         if: steps.model-cache.outputs.cache-hit != 'true'
         env:
           MODEL_URL: ${{ vars.MODEL_URL }}
         run: |
+          set -u
           mkdir -p models
           BASE=https://raw.githubusercontent.com/richzhang/colorization/caffe/colorization
-          curl -fL --retry 5 -o models/colorization_deploy_v2.prototxt \
+          curl -fL --retry 5 --retry-all-errors -o models/colorization_deploy_v2.prototxt \
             "$BASE/models/colorization_deploy_v2.prototxt"
-          curl -fL --retry 5 -o models/pts_in_hull.npy \
+          curl -fL --retry 5 --retry-all-errors -o models/pts_in_hull.npy \
             "$BASE/resources/pts_in_hull.npy"
-          URL="${MODEL_URL:-https://eecs.berkeley.edu/~rich.zhang/projects/2016_colorization/files/demo_v2/colorization_release_v2.caffemodel}"
-          curl -fL --retry 5 -o models/colorization_release_v2.caffemodel "$URL"
+
+          SHA=f5af1e602646328c792e1094f9876fe9cd4c09ac46fa886e5708a1abc89137b1
+          OUT=models/colorization_release_v2.caffemodel
+          MIRRORS=(
+            "https://huggingface.co/kaitlynbassford/face-analyzer-weights/resolve/main/colorization_release_v2.caffemodel"
+            "https://huggingface.co/spaces/BilalSardar/Black-N-White-To-Color/resolve/main/colorization_release_v2.caffemodel"
+            "https://www.dropbox.com/scl/fi/d8zffur3wmd4wet58dp9x/colorization_release_v2.caffemodel?rlkey=iippu6vtsrox3pxkeohcuh4oy&dl=1"
+          )
+          if [ -n "${MODEL_URL:-}" ]; then MIRRORS=("$MODEL_URL" "${MIRRORS[@]}"); fi
+
+          ok=0
+          for u in "${MIRRORS[@]}"; do
+            echo ">> Mencoba: $u"
+            if curl -fL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 900 -o "$OUT" "$u"; then
+              if echo "$SHA  $OUT" | sha256sum -c -; then
+                ok=1; break
+              fi
+              echo "!! Checksum tidak cocok, lanjut mirror berikutnya"
+            else
+              echo "!! Gagal download, lanjut mirror berikutnya"
+            fi
+            rm -f "$OUT"
+          done
+
+          if [ "$ok" != "1" ]; then
+            echo "::error::Semua mirror gagal. Upload caffemodel manual ke Release repo, lalu set variable MODEL_URL."
+            exit 1
+          fi
           ls -lh models
 
       - name: Siapkan input
